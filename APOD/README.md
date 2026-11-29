@@ -17,7 +17,7 @@ Then run:
 
 That's it. It installs its own autostart entry and a timer (every 3h), so you never run it again.
 
-Hover the moon icon in the tray (by the clock) to read today's blurb. Change it via `ICON` in `apod_tray.py`. On KDE it needs `gir1.2-ayatanaappindicator3-0.1`.
+Tray icon by the clock: hover for title + credit, click to open/close the blurb window. Change it via `ICON` in `apod_tray.py`. On KDE it needs `gir1.2-ayatanaappindicator3-0.1`.
 
 Force a re-download: `./apod.sh --force`
 Turn it off: set `ENABLE_SCRIPT=false` at the top of `apod.sh`.
