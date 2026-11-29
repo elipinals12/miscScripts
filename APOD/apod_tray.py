@@ -14,7 +14,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 APOD_DIR = os.path.dirname(os.path.realpath(__file__))
-ICON = "weather-clear-night"  # any icon-theme name, e.g. applications-astronomy
+ICON = "night-light-symbolic"  # any icon-theme name, e.g. applications-astronomy
 WRAP = 70                     # tooltip line width (chars)
 
 
