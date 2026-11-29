@@ -40,6 +40,7 @@ OL_DIR="$APOD_DIR/ol"
 LOG_FILE="$APOD_DIR/apod.log"
 LOCK_FILE="$APOD_DIR/.apod.lock"
 TMP_FILE="$APOD_DIR/.apod_tmp"
+ITEM_FILE="${XDG_RUNTIME_DIR:-/tmp}/apod_item"
 FALLBACK_IMG="$APOD_DIR/hubbleUltraDeepFieldBG.png"
 
 APP_ID="apod-wallpaper"
@@ -246,7 +247,7 @@ WantedBy=timers.target" && changed=true
 # ------------------------------------------------------------------------------
 
 current_img() {
-    find "$APOD_DIR" -maxdepth 1 -type f -name 'apod_current*' | sort | tail -n 1
+    find "$APOD_DIR" -maxdepth 1 -type f -name 'apod_current*' ! -name '*.txt' | sort | tail -n 1
 }
 
 img_date() {
@@ -275,6 +276,49 @@ archive_current() {
     log "Archived previous APOD to: $dest"
 }
 
+summary_file() { echo "$APOD_DIR/apod_current_$1.txt"; }
+
+# Moves every current summary except the one for date $1 into ol/.
+archive_summaries() {
+    local f d
+    for f in "$APOD_DIR"/apod_current_*.txt; do
+        [[ -f "$f" ]] || continue
+        d=$(img_date "$f")
+        [[ "$d" == "$1" ]] && continue
+        mv "$f" "$OL_DIR/apod_${d}.txt"
+    done
+}
+
+# Writes title/credit/link/explanation from the saved feed item to the summary.
+write_summary() {
+    local d="$1" out
+    [[ -s "$ITEM_FILE" ]] || return 1
+    out=$(summary_file "$d")
+    python3 -I - "$d" "$ITEM_FILE" > "$out.tmp" <<'PY' || { rm -f "$out.tmp"; return 1; }
+import html, re, sys
+item = open(sys.argv[2], encoding='utf-8').read()
+def tag(n):
+    m = re.search(r'<%s>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</%s>' % (n, n), item, re.S)
+    return m.group(1) if m else ''
+def text(h):
+    h = re.sub(r'<br\s*/?>', '\n', h)
+    h = re.sub(r'<[^>]+>', '', h)
+    return re.sub(r'[ \t]+', ' ', html.unescape(h)).strip()
+expl = text(tag('apod:explanation') or tag('description'))
+expl = re.sub(r'^Explanation:\s*', '', expl)
+expl = re.split(r'\n\s*Tomorrow.s Picture:', expl)[0].strip()
+print(text(tag('title')))
+print(sys.argv[1])
+credit = text(tag('apod:credit'))
+if credit: print('Credit: ' + credit)
+print(text(tag('link')))
+print()
+print(expl)
+PY
+    mv "$out.tmp" "$out"
+    log "Summary saved: $out"
+}
+
 # ------------------------------------------------------------------------------
 # Fetching
 # ------------------------------------------------------------------------------
@@ -285,6 +329,7 @@ latest_apod() {
     feed=$(curl -fsSL --connect-timeout 5 --max-time 30 "$APOD_FEED_URL") || return 1
     item=$(printf '%s' "$feed" | awk '/<item>/{f=1} f{print} /<\/item>/{exit}')
     [[ -n "$item" ]] || return 1
+    printf '%s' "$item" > "$ITEM_FILE"
 
     pub=$(printf '%s' "$item" | grep -oP '(?<=<pubDate>)[^<]+' | head -n 1)
     url=$(printf '%s' "$item" | grep -oP '(?<=<apod:hdurl>)[^<]+' | head -n 1)
@@ -321,6 +366,11 @@ fetch_apod() {
         sleep "$RETRY_INTERVAL"
     done
     IFS=$'\t' read -r apod_date hdurl <<< "$info"
+
+    archive_summaries "$apod_date"
+    if [[ "$FORCE" == true || ! -f "$(summary_file "$apod_date")" ]]; then
+        write_summary "$apod_date" || log "Couldn't write summary for $apod_date."
+    fi
 
     if [[ "$FORCE" != true && "$apod_date" == "$cur_date" ]]; then
         log "Newest APOD ($apod_date) is already set. Nothing new yet."
@@ -366,6 +416,7 @@ main() {
     today=$(TZ="$APOD_TZ" date +%F)
     cur=$(current_img)
     [[ -n "$cur" ]] && cur_date=$(img_date "$cur")
+    [[ -n "$cur_date" ]] && archive_summaries "$cur_date"
 
     log "Desktop: $(detect_desktop) | APOD date: $today | Current: ${cur:-none} | Force: $FORCE"
 
@@ -373,7 +424,7 @@ main() {
     # while we wait on the network.
     set_wallpaper "${cur:-$FALLBACK_IMG}" || true
 
-    if [[ "$FORCE" != true && "$cur_date" == "$today" ]]; then
+    if [[ "$FORCE" != true && "$cur_date" == "$today" && -f "$(summary_file "$today")" ]]; then
         log "Already have today's APOD. Use --force to re-download."
         exit 0
     fi

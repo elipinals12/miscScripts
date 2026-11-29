@@ -22,13 +22,13 @@ Turn it off: set `ENABLE_SCRIPT=false` at the top of `apod.sh`.
 
 ## What it does
 
-Grabs today's picture from NASA's RSS feed and sets it as your wallpaper. It auto-detects your desktop (KDE Plasma, Cinnamon, GNOME, MATE, XFCE). On video days, or if there's no image or no internet, it uses the Hubble picture instead. Yesterday's picture moves to `ol/`.
+Grabs today's picture from NASA's RSS feed and sets it as your wallpaper. It auto-detects your desktop (KDE Plasma, Cinnamon, GNOME, MATE, XFCE). On video days, or if there's no image or no internet, it uses the Hubble picture instead. It also saves the explanation blurb to `apod_current_<date>.txt`. Yesterday's picture and blurb move to `ol/`.
 
 ## Files
 
 `apod.sh` and `hubbleUltraDeepFieldBG.png` are required. Everything else is created automatically and optional, but nice to have:
 
-- `ol/` archive of old wallpapers
+- `ol/` archive of old wallpapers + blurbs (`apod_<date>.txt`)
 - `apod.log` log
 - `last_date` remembers the last download date
 - `apod_current_*` today's image
