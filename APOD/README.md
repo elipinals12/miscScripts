@@ -15,7 +15,7 @@ Then run:
 ./apod.sh
 ```
 
-That's it. It installs its own autostart entry and a daily timer (00:30), so you never run it again.
+That's it. It installs its own autostart entry and a timer (every 3h), so you never run it again.
 
 Force a re-download: `./apod.sh --force`
 Turn it off: set `ENABLE_SCRIPT=false` at the top of `apod.sh`.

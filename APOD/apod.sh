@@ -19,9 +19,9 @@ APOD_TZ="America/New_York"  # APOD dates follow US Eastern time
 FIT_MODE="fit"              # fit | fill | stretch | center
 BG_COLOR="#000000"          # bars around the image when it doesn't fill the screen
 SET_LOCKSCREEN=true         # KDE only; other desktops share the desktop image
-DAILY_RUN_TIME="00:30"      # systemd timer time (HH:MM)
+RUN_CALENDAR="00/3:00"      # systemd OnCalendar (every 3h: 0,3,6,...,21)
 INSTALL_AUTOSTART=true      # run on login
-INSTALL_TIMER=true          # run daily at DAILY_RUN_TIME
+INSTALL_TIMER=true          # run on RUN_CALENDAR schedule
 
 RETRY_INTERVAL=2            # secs between network / desktop-ready retries
 RETRY_MAX=180               # give up after this many secs
@@ -224,10 +224,10 @@ Type=oneshot
 ExecStart=/usr/bin/env bash \"$SCRIPT_PATH\"" && changed=true
 
     write_if_changed "$TIMER_FILE" "[Unit]
-Description=Run APOD wallpaper daily at $DAILY_RUN_TIME
+Description=Run APOD wallpaper ($RUN_CALENDAR)
 
 [Timer]
-OnCalendar=*-*-* $DAILY_RUN_TIME:00
+OnCalendar=*-*-* $RUN_CALENDAR
 Persistent=true
 
 [Install]
@@ -236,7 +236,7 @@ WantedBy=timers.target" && changed=true
     if [[ "$changed" == true ]] || ! systemctl --user -q is-enabled "$APP_ID.timer" 2>/dev/null; then
         systemctl --user daemon-reload >/dev/null 2>&1
         systemctl --user enable --now "$APP_ID.timer" >/dev/null 2>&1 &&
-            log "Systemd timer enabled ($DAILY_RUN_TIME daily)."
+            log "Systemd timer enabled ($RUN_CALENDAR)."
     fi
 }
 
