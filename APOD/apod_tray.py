@@ -17,14 +17,22 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 APOD_DIR = os.path.dirname(os.path.realpath(__file__))
 ICON = "night-light-symbolic"  # any icon-theme name, e.g. applications-astronomy
-WIDTH = 560                    # popup width (px); height fits the text
+WRAP_CHARS = 62                # popup line width (chars); height fits the text
+GAP = 48                       # px between popup and panel
 MAX_HEIGHT = 0.8               # ...up to this fraction of the screen, then scrolls
 
 CSS = b"""
 window, scrolledwindow, viewport, label { background-color: #000; color: #fff; }
-label.title { font-size: 1.3em; font-weight: bold; }
+label { font-size: 1.15em; }
+label.title { font-size: 1.45em; font-weight: bold; }
 label.meta  { color: #aaa; }
 """
+
+
+def summary_state():
+    """(newest summary path, its mtime), to tell when a new blurb lands."""
+    files = sorted(glob.glob(os.path.join(APOD_DIR, "apod_current_*.txt")))
+    return (files[-1], os.path.getmtime(files[-1])) if files else (None, 0)
 
 
 def read_summary():
@@ -47,6 +55,8 @@ def tooltip():
 class Popup:
     def __init__(self):
         self.win = None
+        self.on_update = None   # called after a check finds a newer blurb
+        self.checking = False
         style = Gtk.CssProvider()
         style.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(
@@ -57,8 +67,10 @@ class Popup:
         if self.win:
             self.win.destroy()
             return
+        self._check_update()
         title, meta, desc = read_summary()
 
+        labels = []
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_start(18)
         box.set_margin_end(18)
@@ -68,10 +80,12 @@ class Popup:
             if not text:
                 continue
             lbl = Gtk.Label(label=text, xalign=0, wrap=True, selectable=True)
-            lbl.set_max_width_chars(1)  # wrap to the window width, not the text
+            lbl.set_width_chars(WRAP_CHARS)
+            lbl.set_max_width_chars(WRAP_CHARS)
             if cls:
                 lbl.get_style_context().add_class(cls)
             box.add(lbl)
+            labels.append(lbl)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -81,16 +95,60 @@ class Popup:
         scroll.add(box)
 
         win = Gtk.Window(title=title)
-        win.set_default_size(WIDTH, -1)
-        win.set_size_request(WIDTH, -1)
-        win.set_position(Gtk.WindowPosition.MOUSE)
+        win.set_resizable(False)  # shrink-wrap to the text
         win.set_keep_above(True)
         win.connect("destroy", self._closed)
         win.connect("key-press-event",
                     lambda w, e: e.keyval == Gdk.KEY_Escape and w.destroy())
         win.add(scroll)
         win.show_all()
+        for lbl in labels:      # GTK selects the first label's text on show
+            lbl.select_region(0, 0)
+        win.set_focus(None)
+        self._place(win)
         self.win = win
+
+    @staticmethod
+    def _place(win):
+        """Above the pointer (bottom panel) or below it (top panel), on screen."""
+        disp = Gdk.Display.get_default()
+        _, px, py = disp.get_default_seat().get_pointer().get_position()
+        geo = disp.get_monitor_at_point(px, py).get_geometry()
+        w, h = win.get_size()
+        x = min(max(px - w // 2, geo.x + 8), geo.x + geo.width - w - 8)
+        if py > geo.y + geo.height / 2:
+            y = py - h - GAP
+        else:
+            y = py + GAP
+        y = min(max(y, geo.y + 8), geo.y + geo.height - h - 8)
+        win.move(x, y)
+
+    def _check_update(self):
+        """Run apod.sh in the background; refresh if it brought a new blurb."""
+        if self.checking:
+            return
+        before = summary_state()
+        try:
+            pid, *_ = GLib.spawn_async(
+                ["/usr/bin/env", "bash", os.path.join(APOD_DIR, "apod.sh")],
+                flags=GLib.SpawnFlags.DO_NOT_REAP_CHILD
+                | GLib.SpawnFlags.STDOUT_TO_DEV_NULL
+                | GLib.SpawnFlags.STDERR_TO_DEV_NULL)
+        except GLib.Error:
+            return
+        self.checking = True
+
+        def done(pid, _status):
+            GLib.spawn_close_pid(pid)
+            self.checking = False
+            if summary_state() == before:
+                return
+            if self.on_update:
+                self.on_update()
+            if self.win:            # reopen with the new blurb
+                self.win.destroy()
+                self.toggle()
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, done)
 
     def _closed(self, *_):
         self.win = None
@@ -128,6 +186,7 @@ def main():
         set_tip(tooltip())
         return True
 
+    popup.on_update = refresh
     refresh()
     GLib.timeout_add_seconds(300, refresh)
     Gtk.main()
