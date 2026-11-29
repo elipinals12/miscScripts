@@ -22,6 +22,7 @@ SET_LOCKSCREEN=true         # KDE only; other desktops share the desktop image
 RUN_CALENDAR="00/3:00"      # systemd OnCalendar (every 3h: 0,3,6,...,21)
 INSTALL_AUTOSTART=true      # run on login
 INSTALL_TIMER=true          # run on RUN_CALENDAR schedule
+INSTALL_TRAY=true           # tray icon by the clock; click = today's blurb
 
 RETRY_INTERVAL=2            # secs between network / desktop-ready retries
 RETRY_MAX=180               # give up after this many secs
@@ -48,6 +49,8 @@ AUTOSTART_FILE="$HOME/.config/autostart/$APP_ID.desktop"
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 SERVICE_FILE="$SYSTEMD_USER_DIR/$APP_ID.service"
 TIMER_FILE="$SYSTEMD_USER_DIR/$APP_ID.timer"
+TRAY_SCRIPT="$APOD_DIR/apod_tray.py"
+TRAY_AUTOSTART_FILE="$HOME/.config/autostart/$APP_ID-tray.desktop"
 
 FORCE=false
 [[ "${1:-}" == "--force" ]] && FORCE=true
@@ -211,6 +214,25 @@ Hidden=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true
 X-KDE-autostart-after=panel" || true
+}
+
+install_tray() {
+    write_if_changed "$TRAY_AUTOSTART_FILE" "[Desktop Entry]
+Type=Application
+Name=APOD Tray
+Exec=/usr/bin/python3 \"$TRAY_SCRIPT\"
+Hidden=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel" || true
+
+    # Start it now if we're in the session (not the systemd timer, which would
+    # kill it when the run ends).
+    [[ -z "${INVOCATION_ID:-}" ]] || return 0
+    [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
+    pgrep -f "^/usr/bin/python3 $TRAY_SCRIPT" >/dev/null && return 0
+    setsid -f /usr/bin/python3 "$TRAY_SCRIPT" >>"$LOG_FILE" 2>&1 < /dev/null
+    log "Tray icon started."
 }
 
 install_timer() {
@@ -411,6 +433,7 @@ main() {
 
     [[ "$INSTALL_AUTOSTART" == true ]] && install_autostart
     [[ "$INSTALL_TIMER" == true ]] && install_timer
+    [[ "$INSTALL_TRAY" == true ]] && install_tray
 
     local today cur cur_date=""
     today=$(TZ="$APOD_TZ" date +%F)

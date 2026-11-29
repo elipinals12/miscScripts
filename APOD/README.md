@@ -17,6 +17,8 @@ Then run:
 
 That's it. It installs its own autostart entry and a timer (every 3h), so you never run it again.
 
+A moon icon in the tray (by the clock) opens today's blurb when clicked. On KDE it needs `gir1.2-ayatanaappindicator3-0.1` (click shows a one-item menu).
+
 Force a re-download: `./apod.sh --force`
 Turn it off: set `ENABLE_SCRIPT=false` at the top of `apod.sh`.
 
