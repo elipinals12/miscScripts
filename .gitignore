@@ -3,9 +3,9 @@ APOD/apod.log
 APOD/.apod.lock
 APOD/.apod_tmp
 APOD/apod_current*
-APOD/hubbleUltraDeepFieldBG.png
 APOD/ol/
 APOD/ol_AI_output/
+APOD/last_date
 resumeGen/ol/
 resumeGen/resume_data.yaml
 resumeGen/Eli Pinals Resume.pdf
