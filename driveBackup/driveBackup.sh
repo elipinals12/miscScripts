@@ -29,20 +29,8 @@ MAX_RUNTIME_MIN=50
 DEST_NAME="Snape - Louse Desktop"
 DEST_ROOT=""
 
-# --- BACKUP JOBS ---
-# Format: "Friendly Name | Local Source | Drive Destination | Exclusions (comma-separated)"
-# Only the folders listed here are backed up; everything else in $HOME (including
-# ~/media) is intentionally not backed up.
-BACKUP_JOBS=(
-  "Desktop               | $HOME/Desktop                                                                                               | Desktop               | "
-  "Documents              | $HOME/Documents                                                                                             | Documents             | repos/**"
-  "Videos                | $HOME/Videos                                                                                                | Videos                | "
-  "Pictures               | $HOME/Pictures                                                                                              | Pictures              | "
-  "Music                  | $HOME/Music                                                                                                 | Music                 | "
-  "Scripts                | $HOME/scripts                                                                                               | scripts               | "
-  "Minecraft screenshots | $HOME/.local/share/PrismLauncher/instances/26.3/minecraft/screenshots    | minecraft/screenshots | "
-  "Minecraft saves       | $HOME/.local/share/PrismLauncher/instances/26.3/minecraft/saves          | minecraft/saves       | "
-)
+# --- BACKUP FOLDERS ---
+# Whitelist/blacklist lives in driveBackup.conf (next to this script).
 
 # ==============================================================================
 # SCRIPT LOGIC (Do not edit below unless modifying core behavior)
@@ -51,6 +39,7 @@ BACKUP_JOBS=(
 SCRIPT_PATH=$(readlink -f "$0")
 BACKUP_DIR=$(dirname "$SCRIPT_PATH")
 LOG_FILE="$BACKUP_DIR/driveBackup.log"
+CONF_FILE="$BACKUP_DIR/driveBackup.conf"
 LOCK_FILE="/tmp/driveBackup.lock"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 PID_FILE="/tmp/driveBackup.pid"
@@ -281,6 +270,38 @@ trim() {
     printf '%s' "$var"
 }
 
+# Parse driveBackup.conf into BACKUP_JOBS ("name|src|dest|excludes").
+load_conf() {
+  BACKUP_JOBS=()
+  [[ -f "$CONF_FILE" ]] || { say "Missing config: $CONF_FILE"; log_error "missing config: $CONF_FILE"; exit 1; }
+  local -a inc_src=() inc_dst=() ex_paths=() ex_globs=()
+  local line op rest src dst
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; line=$(trim "$line")
+    [[ -z "$line" ]] && continue
+    op="${line:0:1}"; rest=$(trim "${line:1}")
+    rest="${rest/#\~/$HOME}"
+    case "$op" in
+      +) if [[ "$rest" == *"->"* ]]; then
+           src=$(trim "${rest%%->*}"); dst=$(trim "${rest#*->}")
+         else src="$rest"; dst=$(basename "$rest"); fi
+         src="${src/#\~/$HOME}"; src="${src%/}"
+         inc_src+=("$src"); inc_dst+=("$dst") ;;
+      -) if [[ "$rest" == /* ]]; then ex_paths+=("${rest%/}"); else ex_globs+=("$rest"); fi ;;
+      *) say "Bad config line: $line"; log_error "bad config line: $line" ;;
+    esac
+  done < "$CONF_FILE"
+  local i x ex
+  for i in "${!inc_src[@]}"; do
+    ex=""
+    for x in "${ex_paths[@]}"; do
+      [[ "$x" == "${inc_src[$i]}"/* ]] && ex+="/${x#"${inc_src[$i]}"/}/**,"
+    done
+    for x in "${ex_globs[@]}"; do ex+="$x,"; done
+    BACKUP_JOBS+=("$(basename "${inc_src[$i]}") | ${inc_src[$i]} | ${inc_dst[$i]} | ${ex%,}")
+  done
+}
+
 execute_sync() {
   local name="$1"
   local source="$2"
@@ -372,6 +393,7 @@ main() {
   chmod +x "$SCRIPT_PATH" 2>/dev/null || true
 
   check_prereqs
+  load_conf
   choose_dest
 
   exec 9>"$LOCK_FILE"
