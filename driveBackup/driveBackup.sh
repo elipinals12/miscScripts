@@ -25,7 +25,7 @@ MAX_RUNTIME_MIN=50
 # --- DESTINATION ---
 # Top-level Google Drive folder is PER MACHINE, stored in driveBackup.dest next to
 # this script (gitignored, never auto-updated). If missing: uses the one Drive
-# folder named "<hostname> - ...", else asks on a terminal, else refuses to run.
+# folder named "<hostname> - ...", else asks (terminal or desktop popup), else skips.
 DEST_NAME=""
 DEST_ROOT=""
 
@@ -144,6 +144,21 @@ choose_dest() {
           break
         fi
       done
+      DEST_NAME="$ans"
+      echo "$DEST_NAME" > "$DEST_FILE"
+    fi
+  fi
+  # No terminal (timer/startup): ask with a desktop popup instead.
+  if [[ -z "$DEST_NAME" && ! -t 0 ]]; then
+    export DISPLAY="${DISPLAY:-:0}"
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
+    local q="Google Drive Backup: name of the Drive folder for THIS machine (created if missing):"
+    local def; def="$(hostname) - Desktop"
+    if command -v kdialog >/dev/null; then ans=$(timeout 900 kdialog --title "Google Drive Backup" --inputbox "$q" "$def" 2>/dev/null)
+    elif command -v zenity >/dev/null; then ans=$(timeout 900 zenity --entry --title "Google Drive Backup" --text "$q" --entry-text "$def" 2>/dev/null)
+    fi
+    if [[ -n "${ans:-}" ]]; then
+      rclone lsf --dirs-only gdrive: 2>/dev/null | grep -qxF "$ans/" || rclone mkdir "gdrive:$ans" || exit 1
       DEST_NAME="$ans"
       echo "$DEST_NAME" > "$DEST_FILE"
     fi
