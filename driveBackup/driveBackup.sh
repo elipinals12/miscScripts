@@ -218,6 +218,9 @@ Description=Google Drive Backup Service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env bash "$SCRIPT_PATH"
+# Notify if the run dies for any reason (crash, script moved, killed).
+Environment=DISPLAY=:0
+ExecStopPost=/bin/sh -c '[ "\$\$SERVICE_RESULT" = success ] || notify-send -i drive-harddisk "⚠️ Google Drive Backup" "Backup service failed (\$\$SERVICE_RESULT). journalctl --user -u google-drive-backup"'
 EOF
 
   # 2. Update Timer File based on variables
@@ -479,6 +482,7 @@ Usage: $(basename "$0") [option]
   -s, --start          start in background
   -x, --stop           stop running backup
   -t, --status         running? current job, progress line, timer, last log
+  -i, --install        (re)install hourly systemd timer only
   -p, --progress       live status, refreshes every 2s (ctrl-c to exit)
   -l, --log            follow log file
   -h, --help           this help
@@ -494,6 +498,7 @@ case "${1:-}" in
   -x|--stop)        cmd_stop ;;
   -t|--status)      cmd_status ;;
   -p|--progress)    cmd_progress ;;
+  -i|--install)     install_triggers; echo "timer installed -> $SCRIPT_PATH" ;;
   -l|--log)         tail -n 20 -f "$LOG_FILE" ;;
   -h|--help)        cmd_help ;;
   *)                echo "unknown option: $1"; cmd_help; exit 1 ;;
