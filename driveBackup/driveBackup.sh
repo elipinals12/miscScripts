@@ -24,9 +24,11 @@ MAX_RUNTIME_MIN=50
 
 # --- DESTINATION ---
 # Top-level Google Drive folder is PER MACHINE, stored in driveBackup.dest next to
-# this script (gitignored, never auto-updated). If missing: uses the one Drive
+# this script (gitignored, never auto-updated); it lives under gdrive:$DRIVE_PARENT/. If missing: uses the one Drive
 # folder named "<hostname> - ...", else asks (terminal or desktop popup), else skips.
 DEST_NAME=""
+# Drive folder holding every machine's backup folder.
+DRIVE_PARENT="PCBACKUPs"
 DEST_ROOT=""
 
 # --- BACKUP FOLDERS ---
@@ -120,7 +122,7 @@ choose_dest() {
   local ans yn matches
   [[ -s "$DEST_FILE" ]] && DEST_NAME=$(head -n1 "$DEST_FILE")
   if [[ -z "$DEST_NAME" ]]; then
-    matches=$(rclone lsf --dirs-only gdrive: 2>/dev/null | grep -i "^$(hostname) - " | sed 's|/$||')
+    matches=$(rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -i "^$(hostname) - " | sed 's|/$||')
     if [[ -n "$matches" && $(wc -l <<< "$matches") -eq 1 ]]; then
       DEST_NAME="$matches"
       echo "$DEST_NAME" > "$DEST_FILE"
@@ -133,14 +135,14 @@ choose_dest() {
       while true; do
         read -r -p "Drive folder name for THIS machine: " ans
         [[ -n "$ans" ]] || { echo "Empty name."; continue; }
-        if rclone lsf --dirs-only gdrive: 2>/dev/null | grep -qxF "$ans/"; then
+        if rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -qxF "$ans/"; then
           echo "Folder exists in Drive."
           break
         fi
         echo "'$ans' does not exist in Drive yet."
         read -r -p "Typed correctly? Create it \"$ans\"? [y/N] " yn
         if [[ "$yn" =~ ^[Yy]$ ]]; then
-          rclone mkdir "gdrive:$ans" || { echo "Could not create folder."; exit 1; }
+          rclone mkdir "gdrive:$DRIVE_PARENT/$ans" || { echo "Could not create folder."; exit 1; }
           break
         fi
       done
@@ -158,7 +160,7 @@ choose_dest() {
     elif command -v zenity >/dev/null; then ans=$(timeout 900 zenity --entry --title "Google Drive Backup" --text "$q" --entry-text "$def" 2>/dev/null)
     fi
     if [[ -n "${ans:-}" ]]; then
-      rclone lsf --dirs-only gdrive: 2>/dev/null | grep -qxF "$ans/" || rclone mkdir "gdrive:$ans" || exit 1
+      rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -qxF "$ans/" || rclone mkdir "gdrive:$DRIVE_PARENT/$ans" || exit 1
       DEST_NAME="$ans"
       echo "$DEST_NAME" > "$DEST_FILE"
     fi
@@ -168,7 +170,13 @@ choose_dest() {
     notify "⚠️ Google Drive Backup" "No Drive folder set for this machine. Run driveBackup.sh in a terminal."
     exit 1
   fi
-  DEST_ROOT="gdrive:$DEST_NAME"
+  DEST_ROOT="gdrive:$DRIVE_PARENT/$DEST_NAME"
+  # Never silently start a fresh full upload if the folder was moved/renamed.
+  if ! rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -qxF "$DEST_NAME/"; then
+    log_error "Drive folder missing: $DEST_ROOT"
+    notify "⚠️ Google Drive Backup" "Drive folder missing: $DRIVE_PARENT/$DEST_NAME. Fix $DEST_FILE or Drive."
+    exit 1
+  fi
 }
 
 check_prereqs() {
