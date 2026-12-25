@@ -23,10 +23,10 @@ MAX_ATTEMPTS=3
 MAX_RUNTIME_MIN=50
 
 # --- DESTINATION ---
-# Top-level Google Drive folder to upload into. On a terminal run the script asks
-# you to confirm it (and rewrites this line if you enter a different name).
-# Timer runs (no terminal) just use this value.
-DEST_NAME="Snape - Louse Desktop"
+# Top-level Google Drive folder is PER MACHINE, stored in driveBackup.dest next to
+# this script (gitignored, never auto-updated). If missing: uses the one Drive
+# folder named "<hostname> - ...", else asks on a terminal, else refuses to run.
+DEST_NAME=""
 DEST_ROOT=""
 
 # --- BACKUP FOLDERS ---
@@ -40,6 +40,7 @@ SCRIPT_PATH=$(readlink -f "$0")
 BACKUP_DIR=$(dirname "$SCRIPT_PATH")
 LOG_FILE="$BACKUP_DIR/driveBackup.log"
 CONF_FILE="$BACKUP_DIR/driveBackup.conf"
+DEST_FILE="$BACKUP_DIR/driveBackup.dest"
 LOCK_FILE="/tmp/driveBackup.lock"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 PID_FILE="/tmp/driveBackup.pid"
@@ -116,13 +117,21 @@ install_pkgs() {
 }
 
 choose_dest() {
+  local ans yn matches
+  [[ -s "$DEST_FILE" ]] && DEST_NAME=$(head -n1 "$DEST_FILE")
+  if [[ -z "$DEST_NAME" ]]; then
+    matches=$(rclone lsf --dirs-only gdrive: 2>/dev/null | grep -i "^$(hostname) - " | sed 's|/$||')
+    if [[ -n "$matches" && $(wc -l <<< "$matches") -eq 1 ]]; then
+      DEST_NAME="$matches"
+      echo "$DEST_NAME" > "$DEST_FILE"
+      say "Drive folder auto-detected from hostname: $DEST_NAME"
+    fi
+  fi
   if [[ -t 0 ]]; then
-    local ans yn
-    echo "Current Drive folder is set to: \"$DEST_NAME\" (FYI)"
-    read -r -p "Is this correct? [Y/n] " ans
-    if [[ "$ans" =~ ^[Nn] ]]; then
+    [[ -n "$DEST_NAME" ]] && { echo "This machine's Drive folder: \"$DEST_NAME\""; read -r -p "Is this correct? [Y/n] " ans; }
+    if [[ -z "$DEST_NAME" || "$ans" =~ ^[Nn] ]]; then
       while true; do
-        read -r -p "Drive folder name: " ans
+        read -r -p "Drive folder name for THIS machine: " ans
         [[ -n "$ans" ]] || { echo "Empty name."; continue; }
         if rclone lsf --dirs-only gdrive: 2>/dev/null | grep -qxF "$ans/"; then
           echo "Folder exists in Drive."
@@ -136,10 +145,13 @@ choose_dest() {
         fi
       done
       DEST_NAME="$ans"
-      # Persist as the new default at the top of this script.
-      local esc=${ans//\\/\\\\}; esc=${esc//&/\\&}; esc=${esc//|/\\|}
-      sed -i "s|^DEST_NAME=.*|DEST_NAME=\"$esc\"|" "$SCRIPT_PATH"
+      echo "$DEST_NAME" > "$DEST_FILE"
     fi
+  fi
+  if [[ -z "$DEST_NAME" ]]; then
+    log_error "no Drive folder set for this machine ($DEST_FILE)"
+    notify "⚠️ Google Drive Backup" "No Drive folder set for this machine. Run driveBackup.sh in a terminal."
+    exit 1
   fi
   DEST_ROOT="gdrive:$DEST_NAME"
 }
