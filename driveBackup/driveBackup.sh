@@ -207,6 +207,21 @@ install_triggers() {
   rm -f "$HOME/.config/autostart/google-drive-backup.desktop"
   rm -f "$HOME/.config/autostart/drive-backup.desktop"
 
+  # Auto-update: on login/startup, git pull this repo if a new version exists.
+  cat > "$SYSTEMD_DIR/google-drive-backup-update.service" <<EOF
+[Unit]
+Description=Google Drive Backup auto-update (git pull on startup)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash "$SCRIPT_PATH" --update
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user enable google-drive-backup-update.service >/dev/null 2>&1 || true
+
   local service_file="$SYSTEMD_DIR/google-drive-backup.service"
   local timer_file="$SYSTEMD_DIR/google-drive-backup.timer"
 
@@ -432,6 +447,23 @@ $failed_list"
   fi
 }
 
+cmd_update() {
+  local repo; repo=$(git -C "$BACKUP_DIR" rev-parse --show-toplevel 2>/dev/null) || { say "Not a git checkout, skip update."; return 0; }
+  wait_for_network || { log_error "update: no network"; return 0; }
+  git -C "$repo" fetch -q || { log_error "update: fetch failed"; notify "⚠️ Google Drive Backup" "Auto-update: git fetch failed."; return 1; }
+  local cur new; cur=$(git -C "$repo" rev-parse HEAD); new=$(git -C "$repo" rev-parse '@{u}' 2>/dev/null) || return 0
+  [[ "$cur" == "$new" ]] && { say "Up to date."; return 0; }
+  if git -C "$repo" pull -q --ff-only --autostash; then
+    echo "$(date '+%Y-%m-%d %H:%M:%S'): UPDATED: ${cur:0:7} -> ${new:0:7}" >> "$LOG_FILE"
+    say "Updated ${cur:0:7} -> ${new:0:7}"
+    install_triggers   # pick up any unit changes from the new version
+  else
+    log_error "update: git pull failed (local changes or diverged)"
+    notify "⚠️ Google Drive Backup" "Auto-update failed: git pull in $repo. Fix manually."
+    return 1
+  fi
+}
+
 is_running() { ! ( flock -n 8 ) 8>"$LOCK_FILE"; }
 
 cmd_status() {
@@ -482,6 +514,7 @@ Usage: $(basename "$0") [option]
   -s, --start          start in background
   -x, --stop           stop running backup
   -t, --status         running? current job, progress line, timer, last log
+  -u, --update         git pull new version if any (runs on startup)
   -i, --install        (re)install hourly systemd timer only
   -p, --progress       live status, refreshes every 2s (ctrl-c to exit)
   -l, --log            follow log file
@@ -498,6 +531,7 @@ case "${1:-}" in
   -x|--stop)        cmd_stop ;;
   -t|--status)      cmd_status ;;
   -p|--progress)    cmd_progress ;;
+  -u|--update)      cmd_update ;;
   -i|--install)     install_triggers; echo "timer installed -> $SCRIPT_PATH" ;;
   -l|--log)         tail -n 20 -f "$LOG_FILE" ;;
   -h|--help)        cmd_help ;;
