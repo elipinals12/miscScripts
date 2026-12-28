@@ -506,7 +506,8 @@ cmd_update() {
 }
 
 # Restore Drive -> this machine. Only uses `rclone copy` with Drive as the source:
-# nothing on Drive changes, nothing local is deleted or overwritten.
+# nothing on Drive changes. Local files that differ are replaced by the Drive
+# version; local-only files are kept.
 cmd_pull() {
   check_prereqs
   load_conf
@@ -532,7 +533,7 @@ cmd_pull() {
 
     say "Pulling: $remote -> $src"
     rclone copy "$remote" "$src" "${exclude_args[@]}" \
-      --ignore-existing --create-empty-src-dirs --fast-list \
+      --create-empty-src-dirs --fast-list \
       --transfers=4 --checkers=8 --tpslimit=8 --retries=3 --low-level-retries=20 \
       --progress || { say "FAILED: $remote"; log_error "pull failed: $remote -> $src"; failed=$((failed + 1)); }
   done
@@ -592,7 +593,7 @@ cmd_help() {
   cat <<EOF
 Usage: $(basename "$0") [option]
   (none), -r, --run    run backup now, foreground (systemd uses this)
-  --pull               restore Drive -> this machine (skips existing files, turns timer off)
+  --pull               restore Drive -> this machine (Drive wins conflicts, turns timer off)
   -s, --start          start in background
   -x, --stop           stop running backup
   -t, --status         running? current job, progress line, timer, last log
