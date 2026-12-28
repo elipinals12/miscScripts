@@ -31,6 +31,9 @@ personal:
     online: ""
 
   links:
+    resume: # shown beside the name in the header
+      label: "atlib.boo/resume"
+      url: "https://atlib.boo/resume"
     linkedin:
       label: "LinkedIn"
       url: ""

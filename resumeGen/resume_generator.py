@@ -278,22 +278,12 @@ class ResumeLaTeX:
 
         contact_line = " \\textbar\\ ".join(parts)
 
-        # Location: the address labeled "main" (fallback to first), shown as "City, ST"
-        addresses = contact.get("addresses", []) or []
-        main = next((a for a in addresses if a.get("type") == "main"), None)
-        if main is None and addresses:
-            main = addresses[0]
-        location = ""
-        if main:
-            city, state = main.get("city"), main.get("state")
-            if not is_empty(city) and not is_empty(state):
-                location = f"{city}, {state}"
-            elif not is_empty(city):
-                location = str(city)
-
         name_block = f"\\textbf{{\\Huge {escape_latex(name)}}}"
-        if location:
-            name_block += f"\\, \\small \\textit{{{escape_latex(location)}}}"
+        # resume website link, shown beside the name
+        resume = links.get("resume") or {}
+        if not is_empty(resume.get("url")):
+            link = format_url(resume["url"], resume.get("label"))
+            name_block += f"\\, \\small {link}"
         self.add(f"\\noindent {name_block} \\hfill \\small {contact_line}\\par\n")
         self.add("\\vspace{0.04in}\n")
 
