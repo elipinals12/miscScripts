@@ -505,6 +505,46 @@ cmd_update() {
   fi
 }
 
+# Restore Drive -> this machine. Only uses `rclone copy` with Drive as the source:
+# nothing on Drive changes, nothing local is deleted or overwritten.
+cmd_pull() {
+  check_prereqs
+  load_conf
+  choose_dest
+
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || { say "Backup already running, stop it first (-x)."; exit 1; }
+
+  # A backup of a half-restored machine would delete the rest from Drive.
+  systemctl --user disable --now google-drive-backup.timer >/dev/null 2>&1 || true
+
+  local job raw_name raw_src raw_dest raw_excludes src remote e failed=0
+  for job in "${BACKUP_JOBS[@]}"; do
+    IFS='|' read -r raw_name raw_src raw_dest raw_excludes <<< "$job"
+    src=$(trim "$raw_src")
+    remote="$DEST_ROOT/$(trim "$raw_dest")"
+    local exclude_args=() excl_arr=()
+    IFS=',' read -ra excl_arr <<< "$(trim "$raw_excludes")"
+    for e in "${excl_arr[@]}"; do exclude_args+=(--exclude "$(trim "$e")"); done
+
+    rclone lsf --max-depth 1 "$remote" >/dev/null 2>&1
+    (( $? == 3 )) && { say "Not on Drive, skipped: $remote"; continue; }
+
+    say "Pulling: $remote -> $src"
+    rclone copy "$remote" "$src" "${exclude_args[@]}" \
+      --ignore-existing --create-empty-src-dirs --fast-list \
+      --transfers=4 --checkers=8 --tpslimit=8 --retries=3 --low-level-retries=20 \
+      --progress || { say "FAILED: $remote"; log_error "pull failed: $remote -> $src"; failed=$((failed + 1)); }
+  done
+
+  if (( failed == 0 )); then
+    say "Pull finished. Hourly backup is OFF; once your files look right, turn it on with: $SCRIPT_PATH -i"
+  else
+    say "Pull had $failed failure(s), run --pull again. Don't run a backup until it's clean."
+    return 1
+  fi
+}
+
 is_running() { ! ( flock -n 8 ) 8>"$LOCK_FILE"; }
 
 cmd_status() {
@@ -552,6 +592,7 @@ cmd_help() {
   cat <<EOF
 Usage: $(basename "$0") [option]
   (none), -r, --run    run backup now, foreground (systemd uses this)
+  --pull               restore Drive -> this machine (skips existing files, turns timer off)
   -s, --start          start in background
   -x, --stop           stop running backup
   -t, --status         running? current job, progress line, timer, last log
@@ -568,6 +609,7 @@ EOF
 
 case "${1:-}" in
   ""|-r|--run)      main ;;
+  --pull)           cmd_pull ;;
   -s|--start)       cmd_start ;;
   -x|--stop)        cmd_stop ;;
   -t|--status)      cmd_status ;;
