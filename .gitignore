@@ -5,7 +5,9 @@ APOD/.apod_tmp
 APOD/apod_current*
 APOD/ol/
 APOD/ol_AI_output/
+__pycache__/
+driveBackup/driveBackup.dest
+driveBackup/driveBackup.log
 resumeGen/ol/
 resumeGen/resume_data.yaml
-resumeGen/Eli Pinals Resume.pdf
-__pycache__/
+resumeGen/*.pdf

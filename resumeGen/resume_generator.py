@@ -39,9 +39,10 @@ INCLUDE_TAGS = {
 
 EXCLUDE_TAGS_FOR_TECH = {"exclude_tech"}
 
-ACTIVE_BLURB = "long_heart2heart"
+ACTIVE_BLURB = "generalist"  # keys under blurbs: generalist | ai_ml | tech_professional
 
-OUTPUT_DIR = Path.cwd()
+DATA_DIR = Path.home() / "Documents" / "jobSearch" / "resumeGen"  # outside git repo
+OUTPUT_DIR = DATA_DIR
 OUTPUT_NAME = "Eli Pinals Resume"
 
 # ============================================================================
@@ -65,7 +66,7 @@ def escape_latex(text: Any) -> str:
         return ""
     repl = {
         "&": "\\&", "%": "\\%", "$": "\\$", "#": "\\#", "_": "\\_",
-        "{": "\\{", "}": "\\}", "~": "\\textasciitilde{}",
+        "{": "\\{", "}": "\\}", "~": "$\\sim$",
         "^": "\\textasciicircum{}",
     }
     text = str(text)
@@ -140,11 +141,14 @@ class ResumeLaTeX:
     def __init__(self, data: Dict):
         self.data = data
         self.latex: List[str] = []
+        self._keep_entries = False
 
     def add(self, text: str):
         self.latex.append(text)
 
     def section_header(self, title: str):
+        # never strand a header at the bottom of a page
+        self.add("\\needspace{5\\baselineskip}\n")
         self.add(f"\\section{{{title}}}\n")
 
     # ---- keep-whole-section-together ------------------------------------
@@ -169,9 +173,9 @@ class ResumeLaTeX:
             "\\endgroup\n"
         )
 
-    def buffered(self, render_fn):
+    def buffered(self, render_fn, force: bool = False):
         """Run a section renderer, capture its LaTeX, emit it kept-together."""
-        if not KEEP_SECTIONS_TOGETHER:
+        if not KEEP_SECTIONS_TOGETHER and not force:
             render_fn()
             return
         saved = self.latex
@@ -184,7 +188,14 @@ class ResumeLaTeX:
 
     # ---- reusable building block ---------------------------------------
 
-    def entry(self, title_parts: List[str], right: str = "",
+    def entry(self, *args, **kwargs):
+        """Render one block; when ENTRY-level keep-together is on, never split it."""
+        if self._keep_entries and KEEP_SECTIONS_TOGETHER:
+            self.buffered(lambda: self._entry(*args, **kwargs), force=True)
+        else:
+            self._entry(*args, **kwargs)
+
+    def _entry(self, title_parts: List[str], right: str = "",
               subtitle: str = "", lines: List[str] = None,
               raw_lines: List[str] = None,
               bullet_items: List[str] = None, gap: str = "0.1in"):
@@ -347,24 +358,33 @@ class ResumeLaTeX:
                 lines=lines,
             )
 
-    def _links_line(self, links, exclude_github: bool = True) -> Optional[str]:
+    def _links_line(self, links, exclude_github: bool = False) -> Optional[str]:
         """
-        Build a raw-LaTeX, comma-separated line of hyperlinks from a links
-        list (work_experience) or dict (personal_projects: repo/demo/docs).
-        Empty/TODO entries are dropped. By default github.com links are also
-        dropped since the GitHub profile is already linked in the header.
+        Build a raw-LaTeX, comma-separated line of hyperlinks.
+        Accepts a list or dict whose entries are either plain URL strings or
+        {label, url} dicts. Plain URLs use the domain as label. Empty/TODO
+        entries are dropped. Set exclude_github=True to drop github.com links.
         """
         if isinstance(links, dict):
-            urls = [v for v in links.values() if not is_empty(v)]
+            entries = list(links.values())
         elif isinstance(links, list):
-            urls = [v for v in links if not is_empty(v)]
+            entries = links
         else:
             return None
-        if exclude_github:
-            urls = [u for u in urls if "github.com" not in urlparse(u).netloc.lower()]
-        if not urls:
+        pairs = []
+        for e in entries:
+            if isinstance(e, dict):
+                url, label = e.get("url"), e.get("label")
+            else:
+                url, label = e, None
+            if is_empty(url):
+                continue
+            if exclude_github and "github.com" in urlparse(url).netloc.lower():
+                continue
+            pairs.append((url, label if not is_empty(label) else urlparse(url).netloc))
+        if not pairs:
             return None
-        return ", ".join(format_url(u, urlparse(u).netloc) for u in urls)
+        return ", ".join(format_url(u, l) for u, l in pairs)
 
     def generate_work_experience(self):
         sect = self._section("work_experience", "Experience")
@@ -408,7 +428,7 @@ class ResumeLaTeX:
             ds = v.get("dates", [])
             if not ds or is_empty(ds[0]):
                 return None
-            return str(ds[0]).split(" - ")[0].strip()
+            return re.split(r"\s+-{1,2}\s+", str(ds[0]))[0].strip()
 
         items = sorted_by_start_date(items, vol_start)
         self.section_header(sect.get("title", "Volunteer Experience"))
@@ -473,7 +493,7 @@ class ResumeLaTeX:
             skills = [escape_latex(s) for s in (skill_list or []) if not is_empty(s)]
             if not skills:
                 continue
-            cat = category.replace("_", " ").title()
+            cat = escape_latex(category.replace("_and_", " & ").replace("_", " ").title())
             lines.append(f"\\textbf{{{cat}:}} {', '.join(skills)}")
         if lines:
             self.add(" \\\\\n".join(lines))
@@ -524,12 +544,17 @@ class ResumeLaTeX:
 \setlist[itemize]{noitemsep, topsep=0pt, partopsep=0pt, itemsep=0pt}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0pt}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
 
 \begin{document}
 
 """)
         self.generate_header()
         self.generate_blurbs()
+        # Big sections may break between entries (each entry kept whole);
+        # small sections are kept together as a unit.
+        BIG = {self.generate_work_experience, self.generate_projects}
         for fn in (
             self.generate_education,
             self.generate_work_experience,
@@ -539,7 +564,12 @@ class ResumeLaTeX:
             self.generate_volunteer_experience,
             self.generate_hobbies,
         ):
-            self.buffered(fn)
+            if fn in BIG:
+                self._keep_entries = True
+                fn()
+                self._keep_entries = False
+            else:
+                self.buffered(fn)
         self.add("\\end{document}\n")
         return "".join(self.latex)
 
@@ -550,9 +580,9 @@ class ResumeLaTeX:
 
 
 def main():
-    yaml_path = Path.cwd() / "resume_data.yaml"
+    yaml_path = DATA_DIR / "resume_data.yaml"
     if not yaml_path.exists():
-        print(f"Error: resume_data.yaml not found in {Path.cwd()}")
+        print(f"Error: resume_data.yaml not found in {DATA_DIR}")
         sys.exit(1)
 
     with open(yaml_path) as f:
