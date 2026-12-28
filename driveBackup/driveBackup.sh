@@ -328,7 +328,7 @@ load_conf() {
   BACKUP_JOBS=()
   [[ -f "$CONF_FILE" ]] || { say "Missing config: $CONF_FILE"; log_error "missing config: $CONF_FILE"; exit 1; }
   local -a inc_src=() inc_dst=() ex_paths=() ex_globs=()
-  local line op rest src dst
+  local line op rest src dst i
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line=$(trim "$line")
     [[ -z "$line" ]] && continue
@@ -339,12 +339,18 @@ load_conf() {
            src=$(trim "${rest%%->*}"); dst=$(trim "${rest#*->}")
          else src="$rest"; dst=$(basename "$rest"); fi
          src="${src/#\~/$HOME}"; src="${src%/}"
+         # Same Drive subfolder listed twice = alternatives: first existing folder wins.
+         for i in "${!inc_dst[@]}"; do
+           [[ "${inc_dst[$i]}" == "$dst" ]] || continue
+           [[ ! -d "${inc_src[$i]}" && -d "$src" ]] && inc_src[$i]="$src"
+           continue 2
+         done
          inc_src+=("$src"); inc_dst+=("$dst") ;;
       -) if [[ "$rest" == /* ]]; then ex_paths+=("${rest%/}"); else ex_globs+=("$rest"); fi ;;
       *) say "Bad config line: $line"; log_error "bad config line: $line" ;;
     esac
   done < "$CONF_FILE"
-  local i x ex
+  local x ex
   for i in "${!inc_src[@]}"; do
     ex=""
     for x in "${ex_paths[@]}"; do
