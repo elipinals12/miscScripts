@@ -22,6 +22,13 @@ MAX_ATTEMPTS=3
 # Hard cap on whole run so it never overlaps the next hourly run.
 MAX_RUNTIME_MIN=50
 
+# --- NOTIFICATIONS ---
+# Offline / asleep / shutting down is normal: skip quietly, retry next run.
+# Only speak up if nothing has succeeded for this many hours.
+STALE_HOURS=48
+# The same alert is shown at most once per this many hours.
+RENOTIFY_HOURS=24
+
 # --- DESTINATION ---
 # Top-level Google Drive folder is PER MACHINE, stored in driveBackup.dest next to
 # this script (gitignored, never auto-updated); it lives under gdrive:$DRIVE_PARENT/. If missing: uses the one Drive
@@ -49,10 +56,14 @@ PID_FILE="/tmp/driveBackup.pid"
 STATE_FILE="/tmp/driveBackup.state"
 PROGRESS_FILE="/tmp/driveBackup.progress"
 RUN_OUT="/tmp/driveBackup.out"
+STATE_DIR="$HOME/.local/state/driveBackup"
+# Exit code for "already handled", so systemd doesn't add its own failure alert.
+EXIT_HANDLED=75
 DEADLINE=0
 
 ERRORS=0
 FAILED_JOBS=()
+SKIP_REASON=""
 
 say() {
   echo "$1"
@@ -69,6 +80,35 @@ notify() {
   elif command -v kdialog >/dev/null; then
     kdialog --passivepopup "$msg" 8 --title "$title" || true
   fi
+}
+
+# True if the file is missing or older than $2 hours.
+older_than() {
+  [[ ! -f "$1" ]] || (( $(date +%s) - $(stat -c %Y "$1") >= $2 * 3600 ))
+}
+
+# notify, but not again for the same key within RENOTIFY_HOURS (cleared on success).
+alert() {
+  local stamp="$STATE_DIR/alert-$1"
+  older_than "$stamp" "$RENOTIFY_HOURS" || return 0
+  mkdir -p "$STATE_DIR" && touch "$stamp"
+  notify "⚠️ Google Drive Backup" "$2"
+}
+
+# Temporary condition: log it, stay quiet unless backups have been failing for long.
+log_skip() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S'): SKIP: $1, will retry next run" >> "$LOG_FILE"
+  say "Skipped: $1. Will retry next run."
+  mkdir -p "$STATE_DIR"
+  [[ -f "$STATE_DIR/last-ok" ]] || touch "$STATE_DIR/last-ok"
+  if older_than "$STATE_DIR/last-ok" "$STALE_HOURS"; then
+    alert stale "No successful backup in over $STALE_HOURS hours. Latest reason: $1."
+  fi
+}
+
+# Did this rclone stderr file fail because of the connection?
+network_error() {
+  grep -qiE 'dial tcp|dial udp|no such host|server misbehaving|network is (unreachable|down)|no route to host|connection (reset|refused|timed out)|i/o timeout|TLS handshake timeout|context deadline exceeded|unexpected EOF|broken pipe|connection abort' "$1"
 }
 
 # ------------------------------------------------------------------------------
@@ -121,6 +161,7 @@ install_pkgs() {
 choose_dest() {
   local ans yn matches
   [[ -s "$DEST_FILE" ]] && DEST_NAME=$(head -n1 "$DEST_FILE")
+  wait_for_network || { log_skip "no network"; exit 0; }
   if [[ -z "$DEST_NAME" ]]; then
     matches=$(rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -i "^$(hostname) - " | sed 's|/$||')
     if [[ -n "$matches" && $(wc -l <<< "$matches") -eq 1 ]]; then
@@ -167,15 +208,34 @@ choose_dest() {
   fi
   if [[ -z "$DEST_NAME" ]]; then
     log_error "no Drive folder set for this machine ($DEST_FILE)"
-    notify "⚠️ Google Drive Backup" "No Drive folder set for this machine. Run driveBackup.sh in a terminal."
-    exit 1
+    alert no-dest "No Drive folder set for this machine. Run driveBackup.sh in a terminal."
+    exit "$EXIT_HANDLED"
   fi
   DEST_ROOT="gdrive:$DRIVE_PARENT/$DEST_NAME"
   # Never silently start a fresh full upload if the folder was moved/renamed.
-  if ! rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>/dev/null | grep -qxF "$DEST_NAME/"; then
+  # Only "missing" if Drive actually answered and the folder isn't in the list.
+  local listing err rc
+  err=$(mktemp)
+  listing=$(rclone lsf --dirs-only "gdrive:$DRIVE_PARENT" 2>"$err"); rc=$?
+  if (( rc != 0 && rc != 3 )); then
+    if grep -q invalid_grant "$err"; then
+      log_error "Google Drive login expired"
+      alert auth "Google Drive login expired. Run: rclone config reconnect gdrive:"
+      rm -f "$err"; exit "$EXIT_HANDLED"
+    fi
+    if network_error "$err"; then
+      log_skip "Drive unreachable"
+      rm -f "$err"; exit 0
+    fi
+    log_error "cannot list Drive (rclone rc=$rc): $(tail -n 1 "$err")"
+    alert list "Can't read Google Drive. See driveBackup.log."
+    rm -f "$err"; exit "$EXIT_HANDLED"
+  fi
+  rm -f "$err"
+  if ! grep -qxF "$DEST_NAME/" <<< "$listing"; then
     log_error "Drive folder missing: $DEST_ROOT"
-    notify "⚠️ Google Drive Backup" "Drive folder missing: $DRIVE_PARENT/$DEST_NAME. Fix $DEST_FILE or Drive."
-    exit 1
+    alert dest-missing "Drive folder missing: $DRIVE_PARENT/$DEST_NAME. Fix $DEST_FILE or Drive."
+    exit "$EXIT_HANDLED"
   fi
 }
 
@@ -222,8 +282,8 @@ check_prereqs() {
       [[ "$ans" =~ ^[Yy]$ ]] && rclone config
       rclone listremotes 2>/dev/null | grep -q '^gdrive:$' || exit 1
     else
-      notify "⚠️ Google Drive Backup" "rclone remote 'gdrive' not configured. Run the script in a terminal."
-      exit 1
+      alert no-remote "rclone remote 'gdrive' not configured. Run the script in a terminal."
+      exit "$EXIT_HANDLED"
     fi
   fi
 }
@@ -268,6 +328,8 @@ Description=Google Drive Backup Service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env bash "$SCRIPT_PATH"
+# 75 = script already handled it, 143 = stopped by shutdown/logout/-x.
+SuccessExitStatus=$EXIT_HANDLED 143
 # Notify if the run dies for any reason (crash, script moved, killed).
 Environment=DISPLAY=:0
 ExecStopPost=/bin/sh -c '[ "\$\$SERVICE_RESULT" = success ] || notify-send -i drive-harddisk "⚠️ Google Drive Backup" "Backup service failed (\$\$SERVICE_RESULT). journalctl --user -u google-drive-backup"'
@@ -307,6 +369,7 @@ EOF
 }
 
 wait_for_network() {
+  command -v ping >/dev/null || return 0   # can't tell, let rclone find out
   for _ in $(seq 1 15); do
     if ping -c 1 -W 2 google.com >/dev/null 2>&1; then
       return 0
@@ -389,6 +452,8 @@ execute_sync() {
 
   say "Syncing: $name -> $dest"
 
+  [[ -n "$SKIP_REASON" ]] && { rm -f "$err_file"; return 0; }
+
   # Retry loop: completed files are skipped on each retry (resume at file level;
   # in-flight chunks retry inside rclone). Gives up on time cap / auth / attempts.
   local attempt rc=1 remaining
@@ -404,8 +469,9 @@ execute_sync() {
     if ! wait_for_network; then
       say "No network (attempt $attempt/$MAX_ATTEMPTS)"
       echo "no network" > "$err_file"
+      SKIP_REASON="no network"
       rc=1
-      continue
+      break
     fi
 
     rclone sync "$source" "$dest" \
@@ -435,8 +501,17 @@ execute_sync() {
     sleep 5
   done
 
+  # Out of time (big upload, or slept mid-run) or connection dropped: not an error.
+  if (( rc != 0 )) && [[ -z "$SKIP_REASON" ]] && ! grep -q invalid_grant "$err_file"; then
+    if (( rc == 10 )); then SKIP_REASON="time cap reached during $name"
+    elif network_error "$err_file"; then SKIP_REASON="connection lost during $name"
+    fi
+  fi
+
   if (( rc == 0 )); then
     say "OK: $name"
+  elif [[ -n "$SKIP_REASON" ]]; then
+    say "Interrupted: $name"
   else
     say "FAILED: $name"
     log_error "failed syncing: $name ($source -> $dest)"
@@ -450,6 +525,12 @@ execute_sync() {
 
 main() {
   chmod +x "$SCRIPT_PATH" 2>/dev/null || true
+
+  # Pick up new versions every run (laptops rarely reboot), then restart on them.
+  if [[ -z "${DRIVEBACKUP_UPDATED:-}" ]]; then
+    cmd_update
+    DRIVEBACKUP_UPDATED=1 exec bash "$SCRIPT_PATH" --run
+  fi
 
   check_prereqs
   load_conf
@@ -476,31 +557,34 @@ main() {
     execute_sync "$(trim "$raw_name")" "$(trim "$raw_src")" "$(trim "$raw_dest")" "$(trim "$raw_excludes")"
   done
 
-  if [[ "$ERRORS" -eq 0 ]]; then
+  if [[ -n "$SKIP_REASON" && "$ERRORS" -eq 0 ]]; then
+    log_skip "$SKIP_REASON"
+  elif [[ "$ERRORS" -eq 0 ]]; then
     say "Backup finished successfully."
     log_ok
+    mkdir -p "$STATE_DIR" && rm -f "$STATE_DIR"/alert-* && touch "$STATE_DIR/last-ok"
   else
     say "Backup finished with $ERRORS error(s). See: $LOG_FILE"
     local failed_list
     failed_list=$(printf '%s\n' "${FAILED_JOBS[@]}")
-    notify "⚠️ Google Drive Backup" "$ERRORS error(s):
+    alert "jobs-$(cksum <<< "$failed_list" | cut -d' ' -f1)" "$ERRORS error(s):
 $failed_list"
   fi
 }
 
 cmd_update() {
   local repo; repo=$(git -C "$BACKUP_DIR" rev-parse --show-toplevel 2>/dev/null) || { say "Not a git checkout, skip update."; return 0; }
-  wait_for_network || { log_error "update: no network"; return 0; }
-  git -C "$repo" fetch -q || { log_error "update: fetch failed"; notify "⚠️ Google Drive Backup" "Auto-update: git fetch failed."; return 1; }
+  wait_for_network || return 0
+  GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$repo" fetch -q || { say "Update check failed, continuing."; return 0; }
   local cur new; cur=$(git -C "$repo" rev-parse HEAD); new=$(git -C "$repo" rev-parse '@{u}' 2>/dev/null) || return 0
-  [[ "$cur" == "$new" ]] && { say "Up to date."; return 0; }
+  git -C "$repo" merge-base --is-ancestor "$new" "$cur" && { say "Up to date."; return 0; }
   if git -C "$repo" pull -q --ff-only --autostash; then
     echo "$(date '+%Y-%m-%d %H:%M:%S'): UPDATED: ${cur:0:7} -> ${new:0:7}" >> "$LOG_FILE"
     say "Updated ${cur:0:7} -> ${new:0:7}"
     install_triggers   # pick up any unit changes from the new version
   else
     log_error "update: git pull failed (local changes or diverged)"
-    notify "⚠️ Google Drive Backup" "Auto-update failed: git pull in $repo. Fix manually."
+    alert update "Auto-update failed: git pull in $repo. Fix manually."
     return 1
   fi
 }
@@ -597,7 +681,7 @@ Usage: $(basename "$0") [option]
   -s, --start          start in background
   -x, --stop           stop running backup
   -t, --status         running? current job, progress line, timer, last log
-  -u, --update         git pull new version if any (runs on startup)
+  -u, --update         git pull new version if any (every run + on login)
   -i, --install        (re)install hourly systemd timer only
   -p, --progress       live status, refreshes every 2s (ctrl-c to exit)
   -l, --log            follow log file
